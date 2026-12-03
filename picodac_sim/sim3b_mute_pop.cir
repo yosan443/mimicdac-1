@@ -1,0 +1,56 @@
+* picoDAC v0.4 - Step 3b: Pop-Noise Prevention Mute & Cdc Pre-Charge Sequence (3.5mm SE)
+* Clean Break-Before-Make Sequence:
+*   0 - 220ms:  M_shunt ON (+5.5V), M_mute OFF (0V), M_pre ON -> Cdc charges via 15R to 2.750V (tau=30ms, >7*tau)
+*   220ms:      M_pre turns OFF
+*   222ms:      M_shunt turns OFF (gate -> -3.0V)
+*   225 - 240ms: M_mute soft-ramps ON (0 -> +9.5V) -> mid_dc is already 2.750V -> near-zero pop!
+*   250 - 290ms: 1kHz 1Vpk audio playback
+*   300ms:      M_mute turns OFF FIRST (fast diode discharge <100us)
+*   302ms:      M_shunt turns ON (+5.5V) -> 305ms Vamp powers down 2.75V -> 0V (M_mute blocks it!)
+
+.model NM_AO3400 VDMOS(Vto=1.0 Kp=25 Rd=0.015 Rs=0.01 Cgs=450p Cgdmax=150p Cgdmin=30p Cjo=80p Is=1e-12)
+.model NM_2N7002 VDMOS(Vto=1.8 Kp=0.5 Rd=0.8 Rs=0.4 Cgs=35p Cgdmax=15p Cgdmin=5p Cjo=15p Is=1e-12)
+.model D_BAT54 D(Is=1e-7 Rs=1.0 N=1.05 Cjo=10p Vj=0.35 Bv=30)
+
+Vamp amp_raw 0 PWL(0 0 2m 2.75 485m 2.75 490m 0 520m 0)
+* Smooth Hann-windowed 1kHz tone burst (430..470ms)
+Baudio amp_sig 0 V={if((time>430m) & (time<470m), 0.5*(1-cos(2*pi*(time-430m)/40m))*1.0*sin(2*pi*1000*(time-430m)), 0)}
+Eamp lpf_out 0 VALUE={V(amp_raw)+V(amp_sig)}
+Rsrc lpf_out lpf_node 0.15
+
+* Back-to-back AO3400A series mute switch BEFORE Cdc (common-drain m_mid)
+Vmute_ctrl mute_src 0 PWL(0 0 405m 0 420m 9.5 480m 9.5 480.1m 0 520m 0)
+Rmute_g mute_src mute_gate 10k
+Dmute_off mute_gate mute_src D_BAT54
+Cmute_g mute_gate 0 100n
+Mmute1 m_mid mute_gate lpf_node lpf_node NM_AO3400
+Mmute2 m_mid mute_gate mid_dc mid_dc NM_AO3400
+
+* Back-to-back Pre-charge switch (dual 2N7002 + 22 ohm, 58ms soft gate ramp -> <4mV initial, 2.749V settled!)
+Vpre pre_gate 0 PWL(0 0 2m 0 60m 5.5 400m 5.5 401m 0 520m 0)
+Mpre1 lpf_node pre_gate pre_mid pre_mid NM_2N7002
+Mpre2 pre_r pre_gate pre_mid pre_mid NM_2N7002
+Rpre pre_r mid_dc 22
+
+* 2000uF DC-blocking capacitor AFTER series mute switch
+Cdc mid_dc hp_tip 2000u Rser=15m ic=0
+
+* Back-to-back Shunt mute MOSFETs on HP_TIP
+Vshunt shunt_src 0 PWL(0 5.5 402m 5.5 403m -3.5 482m -3.5 483m 5.5 520m 5.5)
+Rshunt_g shunt_src shunt_gate 1k
+Cshunt_g shunt_gate 0 10n ic=5.5
+Mshunt1 hp_tip shunt_gate sh_mid sh_mid NM_AO3400
+Mshunt2 0 shunt_gate sh_mid sh_mid NM_AO3400
+
+Rbleed hp_tip 0 10k
+Rload hp_tip 0 32
+
+.tran 0 520m 0 50u uic
+.options plotwinsize=0
+
+.meas tran Vpop_turnon_max MAX abs(V(hp_tip)) from=1m to=425m
+.meas tran Vpop_turnoff_max MAX abs(V(hp_tip)) from=481m to=520m
+.meas tran Vaudio_rms RMS V(hp_tip) from=440m to=460m
+.meas tran Vmid_dc_at_unmute FIND V(mid_dc) at=404m
+
+.end

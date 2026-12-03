@@ -1,0 +1,91 @@
+* picoDAC v0.5 - Step 2: RC-Delay Dead-Time Corner Analysis vs Hardware/Dedicated Driver
+* Compares Circuit A (v0.4 RC+SBD 220/680R + CJ3134K/CJ3139K @ 5.5V)
+* against Circuit B (v0.5 Crisp 13.6ns HW Dead-Time + Dual N-ch Si1912EDH @ 6.0V)
+* across Vth, Ciss/Cgd, Rg, and Temperature corners.
+
+.param k_vth_p=1.0
+.param k_vth_n=1.0
+.param k_cap=1.0
+.param k_rg=1.0
+.param fsw=384k
+.param td_hw=13.6n
+.param T_sim=27
+.options temp={T_sim}
+
+* Models with parameterized Vth and Capacitance corners
+.model NM_CJ3134 VDMOS(Vto={0.9*k_vth_n} Kp=4.5 Rd=0.14 Rs=0.05 Cgs={65p*k_cap} Cgdmax={15p*k_cap} Cgdmin={4p*k_cap} Cjo={15p*k_cap} Is=1e-12)
+.model PM_CJ3139 VDMOS(pchan Vto={-0.9*k_vth_p} Kp=2.8 Rd=0.22 Rs=0.08 Cgs={140p*k_cap} Cgdmax={30p*k_cap} Cgdmin={8p*k_cap} Cjo={15p*k_cap} Is=1e-12)
+.model NM_SI1912 VDMOS(Vto={0.85*k_vth_n} Kp=6.0 Rd=0.10 Rs=0.04 Cgs={40p*k_cap} Cgdmax={10p*k_cap} Cgdmin={3p*k_cap} Cjo={12p*k_cap} Is=1e-12)
+.model D_BAT54 D(Is=1e-7 Rs=1.0 N=1.05 Cjo=10p Vj=0.35 Bv=30)
+
+* Shared 384kHz 50% duty triangle carrier (0..1)
+Btri tri 0 V={abs(2*((time*fsw) - floor(time*fsw + 0.5)))}
+Vref ref50 0 0.5
+
+* ==============================================================================
+* CIRCUIT A: v0.4 RC-Delay + BAT54DW + Complementary CJ3134K/CJ3139K @ 5.5V
+* ==============================================================================
+Vpvdd_a pvdd_a 0 5.5
+Vdrv_a drv_a 0 5.5
+
+* SN74LVC8T245 dual-output driver (10 ohm, ~2ns edge)
+Ba_drv drv_a_cmd 0 V={0.5*(1+tanh((V(tri)-V(ref50))/0.001))}
+Ba_p drvp_a_src 0 V={V(drv_a_cmd)*5.5}
+Rdrv_ap drvp_a_src drvp_a 10
+Ba_n drvn_a_src 0 V={V(drv_a_cmd)*5.5}
+Rdrv_an drvn_a_src drvn_a 10
+
+* RC + BAT54DW asymmetric dead-time network
+Rgp_a drvp_a gp_a {220*k_rg}
+Dp_a drvp_a gp_a D_BAT54
+Rpull_ap pvdd_a gp_a 10k
+
+Rgn_a drvn_a gn_a {680*k_rg}
+Dn_a gn_a drvn_a D_BAT54
+Rpull_an gn_a 0 10k
+
+* Sense high-side & low-side currents directly
+Vsense_ap pvdd_a sp_a 0
+Mp_a sw_a gp_a sp_a sp_a PM_CJ3139
+Mn_a sw_a gn_a sn_a sn_a NM_CJ3134
+Vsense_an sn_a 0 0
+
+* Cell summing inductor into 2.75V mid-rail sink
+La sw_a mid_a 33u Rser=0.24
+Vmid_a mid_a 0 2.75
+
+* Mirror gate drive current onto Vdrv_a
+Gdrv_a drv_a 0 VALUE={max(I(Rdrv_ap),0)+max(I(Rdrv_an),0)}
+
+* ==============================================================================
+* CIRCUIT B: v0.5 Hardware Complementary PWM (13.6ns DT) + Dual N-ch Si1912 @ 6.0V
+* ==============================================================================
+Vpvdd_b pvdd_b 0 6.0
+Vdrv_b drv_b 0 6.0
+
+.param dv_dt={td_hw*fsw}
+Bb_hi hi_cmd 0 V={0.5*(1+tanh((V(ref50)-V(tri)-dv_dt)/0.0004))}
+Bb_lo lo_cmd 0 V={0.5*(1+tanh((V(tri)-V(ref50)-dv_dt)/0.0004))}
+
+Bdrv_bh gh_src sw_b V={V(hi_cmd)*(6.0-0.3)}
+Rgh_b gh_src gh_b {15*k_rg}
+Rpull_bh gh_b sw_b 100k
+
+Bdrv_bl gl_src 0 V={V(lo_cmd)*6.0}
+Rgl_b gl_src gl_b {15*k_rg}
+Rpull_bl gl_b 0 100k
+
+Vsense_bp pvdd_b sp_b 0
+Mh_b sp_b gh_b sw_b sw_b NM_SI1912
+Ml_b sw_b gl_b sn_b sn_b NM_SI1912
+Vsense_bn sn_b 0 0
+
+Lb sw_b mid_b 33u Rser=0.24
+Vmid_b mid_b 0 3.00
+
+Gdrv_b drv_b 0 VALUE={max(I(Rgh_b),0)+max(I(Rgl_b),0)}
+
+.tran 0 30u 10u 0.2n uic
+.options plotwinsize=0 method=gear cshunt=1e-15
+
+.end

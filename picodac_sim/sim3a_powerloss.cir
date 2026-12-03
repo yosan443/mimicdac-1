@@ -1,0 +1,80 @@
+* picoDAC v0.4 - Step 3a: RP2350 / 3.3V_USB Power-Loss Hardware Cutoff Simulation
+* Models 3.3V_USB collapsing (3.3V -> 0V in 100us starting at t=50us) while V_PVDD=5.5V is active.
+* Verifies 3-layer hardware cutoff:
+*   1. SN74LVC1G08 AND gate + 100k pulldown drops TPS61022 EN LOW -> Boost disconnects/discharges
+*   2. SN74LVC8T245 I_off forces all B_P / B_N outputs Hi-Z -> 10k pull-up/down turn MOSFETs OFF (zero shoot-through)
+*   3. Charge pump clock stops -> mute gate discharges -> series AO3400A switches open
+
+.model NM_CJ3134 VDMOS(Vto=0.9 Kp=4.5 Rd=0.14 Rs=0.05 Cgs=65p Cgdmax=15p Cgdmin=4p Cjo=15p Is=1e-12)
+.model PM_CJ3139 VDMOS(pchan Vto=-0.9 Kp=2.8 Rd=0.22 Rs=0.08 Cgs=140p Cgdmax=30p Cgdmin=8p Cjo=15p Is=1e-12)
+.model NM_AO3400 VDMOS(Vto=1.0 Kp=25 Rd=0.015 Rs=0.01 Cgs=450p Cgdmax=150p Cgdmin=30p Cjo=80p Is=1e-12)
+.model D_BAT54 D(Is=1e-7 Rs=1.0 N=1.05 Cjo=10p Vj=0.35 Bv=30)
+.model SW_DRV SW(Ron=10 Roff=100MEG Vt=0.5 Vh=-0.1)
+.model SW_EN SW(Ron=0.1 Roff=100MEG Vt=1.65 Vh=-0.2)
+
+* 3.3V USB rail drops from 3.3V to 0V between t=50us and t=150us
+Vusb v33_usb 0 PWL(0 3.3 50u 3.3 150u 0 500u 0)
+Rpd_en boost_en_raw 0 100k
+* RP2350 GPIO tries to output 3.3V until Vusb collapses, AND gate (74LVC1G08) drops EN when Vusb < 1.65V
+S_and v33_usb boost_en v33_usb 0 SW_EN
+Rpd_boost boost_en 0 100k
+
+* TPS61022 Boost rail (5.5V nominal, 44uF output cap; when boost_en < 1.65V, boost turns OFF and discharges)
+Vbat vbat 0 3.7
+S_boost vbat pvdd_src boost_en 0 SW_EN
+Bboost pvdd_src pvdd_raw V={if(V(boost_en)>1.65, 1.8, 0)}
+Dboost pvdd_raw pvdd D_BAT54
+Cpvdd pvdd 0 44u ic=5.5
+Rleak_pvdd pvdd 0 2k
+
+* 384kHz switching input until 3.3V collapses
+Vpwm pwm_in 0 PULSE(0 3.3 0 2n 2n 1.25u 2.604u)
+* SN74LVC8T245 active only when V(v33_usb) > 1.65V (I_off feature forces Hi-Z below ~1.65V)
+Bhi en_hi 0 V={if((V(v33_usb)>1.65) & (V(pwm_in)<1.65), 1, 0)}
+Blo en_lo 0 V={if((V(v33_usb)>1.65) & (V(pwm_in)>=1.65), 1, 0)}
+
+Sp_hi pvdd drvp en_hi 0 SW_DRV
+Sp_lo drvp 0 en_lo 0 SW_DRV
+Sn_hi pvdd drvn en_hi 0 SW_DRV
+Sn_lo drvn 0 en_lo 0 SW_DRV
+
+* Asymmetric dead-time + 10k hardware pull-up/down resistors
+Rgp drvp gp 220
+Dp drvp gp D_BAT54
+Rpull_p pvdd gp 10k
+
+Rgn drvn gn 680
+Dn gn drvn D_BAT54
+Rpull_n gn 0 10k
+
+* Power cell MOSFETs (one cell shown)
+Vsense_p pvdd sp 0
+Mp sw gp sp sp PM_CJ3139
+Mn sw gn sn sn NM_CJ3134
+Vsense_n sn 0 0
+Lcell sw sump 33u Rser=0.24
+C1 sump 0 47n
+L2 sump lpf_out 15u Rser=0.10
+C2 lpf_out 0 6.8n
+
+* Charge pump mute gate collapses when 3.3V_USB / MUTE_CLK stops
+Bmute_drv vgate_drv 0 V={if(V(v33_usb)>1.65, 9.5, 0)}
+Rmute_chg vgate_drv mute_gate 1k
+Cmute_g mute_gate 0 100n ic=9.5
+Rmute_bleed mute_gate 0 10k
+
+* Back-to-back AO3400A series mute switch + 32 ohm load
+Mmute1 lpf_out mute_gate mid_sw mid_sw NM_AO3400
+Mmute2 out_load mute_gate mid_sw mid_sw NM_AO3400
+Cdc out_load load_ac 2000u Rser=15m ic=2.75
+Rload load_ac 0 32
+
+.tran 0 500u 0 20n uic
+.options plotwinsize=0
+
+.meas tran I_p_peak_after_loss MAX I(Vsense_p) from=100u to=500u
+.meas tran I_n_peak_after_loss MAX I(Vsense_n) from=100u to=500u
+.meas tran V_load_end RMS V(load_ac) from=400u to=500u
+.meas tran V_mute_gate_end FIND V(mute_gate) at=500u
+
+.end

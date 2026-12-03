@@ -1,0 +1,122 @@
+* picoDAC v0.5 - Step 3a: High-Precision THD Ablation (Ideal / Dual N-ch HW DT / FS8205A Mute)
+* Coherent 0.5ms steady-state window (0.25ms..0.75ms = 2 cycles @ 4kHz, 192 cycles @ 384kHz)
+
+.param Vpvdd=6.0
+.param fsw=384k
+.param fsig=4k
+.param m_mod=0.775
+.param en_neg=0
+.param td_ns=13.6n
+.param ideal_sw=0
+.param use_upwm=0
+.param use_fs8205=1
+.param boot_mute=0
+.param c3=0.0
+.param R_fet_rd=0.10
+.param R_fet_rs=0.04
+.param k_cap=1.0
+.param Rload=32
+.param Cdc=2000u
+
+Vpvdd pvdd 0 {Vpvdd}
+Vdrv drv_rail 0 {Vpvdd}
+
+.model NM_CELL VDMOS(Vto=0.85 Kp=6.0 Rd={R_fet_rd} Rs={R_fet_rs} Cgs={40p*k_cap} Cgdmax={10p*k_cap} Cgdmin={3p*k_cap} Cjo={12p*k_cap} Is=1e-12)
+.model NM_FS8205 VDMOS(Vto=0.9 Kp=22 Rd=0.008 Rs=0.005 Cgs=350p Cgdmax=120p Cgdmin=25p Cjo=60p Is=1e-12)
+.model SW_ID SW(Ron=0.05 Roff=100MEG Vt=0.5 Vh=-0.1)
+
+* 4-phase triangle carriers (0, 90, 180, 270 deg)
+Btri0 tri0 0 V={abs(2*((time*fsw) - floor(time*fsw + 0.5)))}
+Btri1 tri1 0 V={abs(2*((time*fsw + 0.25) - floor(time*fsw + 0.25 + 0.5)))}
+Btri2 tri2 0 V={abs(2*((time*fsw + 0.50) - floor(time*fsw + 0.50 + 0.5)))}
+Btri3 tri3 0 V={abs(2*((time*fsw + 0.75) - floor(time*fsw + 0.75 + 0.5)))}
+
+* Modulating signals (NPWM continuous vs UPWM sampled, with optional 1-term cubic DPD c3)
+.func sig_x(tval) {m_mod*sin(2*pi*fsig*tval)}
+.func dpd(x) {x + c3*(x**3)}
+.func modp(ph) {0.5 + 0.5*dpd(sig_x(if(use_upwm>0.5, (floor(time*fsw + ph + 0.5)-ph)/fsw, time)))}
+.func modn(ph) {0.5 - 0.5*dpd(sig_x(if(use_upwm>0.5, (floor(time*fsw + ph + 0.5)-ph)/fsw, time)))}
+
+Bsp0 sp0 0 V={modp(0.00)}
+Bsp1 sp1 0 V={modp(0.25)}
+Bsp2 sp2 0 V={modp(0.50)}
+Bsp3 sp3 0 V={modp(0.75)}
+
+Bsn0 sn0 0 V={modn(0.00)}
+Bsn1 sn1 0 V={modn(0.25)}
+Bsn2 sn2 0 V={modn(0.50)}
+Bsn3 sn3 0 V={modn(0.75)}
+
+.subckt HB_V05 in_pwm tri pvdd_in drv_in sum_out en_leg params: td=13.6n Lc=33u DCRc=0.24 is_id=0
+.param dv_dt={td*fsw}
+Bhi_cmd hi_cmd 0 V={if(V(en_leg)>0.5, 0.5*(1+tanh((V(in_pwm)-V(tri)-dv_dt)/0.0004)), 0)}
+Blo_cmd lo_cmd 0 V={if(V(en_leg)>0.5, 0.5*(1+tanh((V(tri)-V(in_pwm)-dv_dt)/0.0004)), 0)}
+
+* Real Dual N-ch VDMOS branch (active when is_id < 0.5)
+Bdrv_hi gh_src sw_f V={V(hi_cmd)*(V(drv_in)-0.3)}
+Rgh gh_src gh 15
+Rpull_hi gh sw_f 100k
+Bdrv_lo gl_src 0 V={V(lo_cmd)*V(drv_in)}
+Rgl gl_src gl 15
+Rpull_lo gl 0 100k
+Mh pvdd_in gh sw_f sw_f NM_CELL
+Ml sw_f gl 0 0 NM_CELL
+Rsel_f sw_f sw {if(is_id<0.5, 1m, 100MEG)}
+
+* Ideal linear switch branch (active when is_id > 0.5)
+Sh_id pvdd_in sw_i hi_cmd 0 SW_ID
+Sl_id sw_i 0 lo_cmd 0 SW_ID
+Rsel_i sw_i sw {if(is_id>0.5, 1m, 100MEG)}
+
+Lcell sw sum_out {Lc} Rser={DCRc}
+.ends HB_V05
+
+Venp enp 0 1
+Benn enn 0 V={en_neg}
+
+Xcell_p0 sp0 tri0 pvdd drv_rail sump enp HB_V05 td={td_ns} Lc=33u DCRc=0.24 is_id={ideal_sw}
+Xcell_p1 sp1 tri1 pvdd drv_rail sump enp HB_V05 td={td_ns} Lc=33u DCRc=0.24 is_id={ideal_sw}
+Xcell_p2 sp2 tri2 pvdd drv_rail sump enp HB_V05 td={td_ns} Lc=33u DCRc=0.24 is_id={ideal_sw}
+Xcell_p3 sp3 tri3 pvdd drv_rail sump enp HB_V05 td={td_ns} Lc=33u DCRc=0.24 is_id={ideal_sw}
+
+Xcell_n0 sn0 tri0 pvdd drv_rail sumn enn HB_V05 td={td_ns} Lc=33u DCRc=0.24 is_id={ideal_sw}
+Xcell_n1 sn1 tri1 pvdd drv_rail sumn enn HB_V05 td={td_ns} Lc=33u DCRc=0.24 is_id={ideal_sw}
+Xcell_n2 sn2 tri2 pvdd drv_rail sumn enn HB_V05 td={td_ns} Lc=33u DCRc=0.24 is_id={ideal_sw}
+Xcell_n3 sn3 tri3 pvdd drv_rail sumn enn HB_V05 td={td_ns} Lc=33u DCRc=0.24 is_id={ideal_sw}
+
+* 4th-order LPF-B
+C1p sump 0 47n
+L2p sump lpf_p 15u Rser=0.10
+C2p lpf_p 0 6.8n
+Rzp lpf_p zp 22
+Czp zp 0 4.7n
+
+C1n sumn 0 47n
+L2n sumn lpf_n 15u Rser=0.10
+C2n lpf_n 0 6.8n
+Rzn lpf_n zn 22
+Czn zn 0 4.7n
+
+* Output OCP Sense (0.25R) + Mute Switch (Real FS8205A back-to-back @ fixed 10.5V or bootstrapped Vmid+5.5V)
+Rsns_p lpf_p mp_in 0.25
+Mm_p1 m_mid_p vg_mute_p mp_in mp_in NM_FS8205
+Mm_p2 m_mid_p vg_mute_p outp outp NM_FS8205
+Rlin_p mp_in outp {if(use_fs8205<0.5, 0.05, 100MEG)}
+
+Rsns_n lpf_n mn_in 0.25
+Mm_n1 m_mid_n vg_mute_n mn_in mn_in NM_FS8205
+Mm_n2 m_mid_n vg_mute_n outn outn NM_FS8205
+Rlin_n mn_in outn {if(use_fs8205<0.5, 0.05, 100MEG)}
+
+Bgm_p vg_mute_p 0 V={if(use_fs8205>0.5, if(boot_mute>0.5, V(m_mid_p)+5.5, 10.5), -5.0)}
+Bgm_n vg_mute_n 0 V={if(use_fs8205>0.5, if(boot_mute>0.5, V(m_mid_n)+5.5, 10.5), -5.0)}
+
+Rbtl outp outn {if(en_neg>0.5, Rload, 100MEG)}
+Cdc_se outp se_cap {Cdc} Rser=15m ic={Vpvdd/2}
+Rse se_cap 0 {if(en_neg<0.5, Rload, 100MEG)}
+
+.save V(se_cap) V(outp) V(outn) V(lpf_p) V(lpf_n)
+.tran 0 0.75m 0.25m 2n uic
+.options plotwinsize=0 method=gear cshunt=1e-15
+
+.end

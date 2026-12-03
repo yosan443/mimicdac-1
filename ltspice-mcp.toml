@@ -1,0 +1,3 @@
+[simulator]
+default = "ltspice"
+path = "D:/programfiles/ADI/LTspice/LTspice.exe"

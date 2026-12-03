@@ -1,0 +1,99 @@
+* picoDAC v0.4 - Step 1: LPF Topology Comparison & Optimization (AC Sweep)
+* Compares LPF-A (2nd-order LC + Zobel), LPF-B (4th-order LC-LC + Zobel), LPF-C (2nd-order LC + 32ohm shunt)
+* under BOTH 4.4mm BTL (R_leg = 16 ohm) and 3.5mm SE (R_leg = 32 ohm + C_DC = 2000uF)
+
+.param Lcell=33u
+.param L1eff={Lcell/4}
+.param DCR1={0.06}
+.param L2=15u
+.param DCR2=0.10
+.param C1=47n
+.param C2=6.8n
+.param Rz=22
+.param Cz=4.7n
+.param Rz1=1000k
+.param Cz1=1p
+.param Cdc=2000u
+.param Rsw=0.45
+.param R_BTL_LEG=16
+.param R_SE_LEG=32
+.param kL=1.0
+.param kC=1.0
+.param kCdc=1.0
+
+* Input source (1V AC per leg)
+Vin in 0 AC 1
+
+* ============================================================
+* LPF-A: 2nd-order LC + Zobel (with L1eff = Lcell/4, C1a = C1+C2)
+* ============================================================
+Rsw_a_btl in a_btl_n1 {Rsw}
+L1_a_btl a_btl_n1 a_btl_out {L1eff*kL} Rser={DCR1}
+C1_a_btl a_btl_out 0 {(C1+C2)*kC}
+Rz_a_btl a_btl_out a_btl_z {Rz}
+Cz_a_btl a_btl_z 0 {Cz*kC}
+Rload_a_btl a_btl_out 0 {R_BTL_LEG}
+
+Rsw_a_se in a_se_n1 {Rsw}
+L1_a_se a_se_n1 a_se_n2 {L1eff*kL} Rser={DCR1}
+C1_a_se a_se_n2 0 {(C1+C2)*kC}
+Rz_a_se a_se_n2 a_se_z {Rz}
+Cz_a_se a_se_z 0 {Cz*kC}
+Cdc_a_se a_se_n2 a_se_out {Cdc*kCdc} Rser=15m
+Rload_a_se a_se_out 0 {R_SE_LEG}
+
+* ============================================================
+* LPF-B: 4th-order Cascaded LC-LC + Zobel (Recommended)
+* ============================================================
+Rsw_b_btl in b_btl_n1 {Rsw}
+L1_b_btl b_btl_n1 b_btl_n2 {L1eff*kL} Rser={DCR1}
+C1_b_btl b_btl_n2 0 {C1*kC}
+Rz1_b_btl b_btl_n2 b_btl_z1 {Rz1}
+Cz1_b_btl b_btl_z1 0 {Cz1*kC}
+L2_b_btl b_btl_n2 b_btl_out {L2*kL} Rser={DCR2}
+C2_b_btl b_btl_out 0 {C2*kC}
+Rz_b_btl b_btl_out b_btl_z {Rz}
+Cz_b_btl b_btl_z 0 {Cz*kC}
+Rload_b_btl b_btl_out 0 {R_BTL_LEG}
+
+Rsw_b_se in b_se_n1 {Rsw}
+L1_b_se b_se_n1 b_se_n2 {L1eff*kL} Rser={DCR1}
+C1_b_se b_se_n2 0 {C1*kC}
+Rz1_b_se b_se_n2 b_se_z1 {Rz1}
+Cz1_b_se b_se_z1 0 {Cz1*kC}
+L2_b_se b_se_n2 b_se_n3 {L2*kL} Rser={DCR2}
+C2_b_se b_se_n3 0 {C2*kC}
+Rz_b_se b_se_n3 b_se_z {Rz}
+Cz_b_se b_se_z 0 {Cz*kC}
+Cdc_b_se b_se_n3 b_se_out {Cdc*kCdc} Rser=15m
+Rload_b_se b_se_out 0 {R_SE_LEG}
+
+* ============================================================
+* LPF-C: 2nd-order LC + Traditional 32ohm Shunt Damping
+* ============================================================
+Rsw_c_btl in c_btl_n1 {Rsw}
+L1_c_btl c_btl_n1 c_btl_out {L1eff*kL} Rser={DCR1}
+C1_c_btl c_btl_out 0 {(C1+C2)*kC}
+Rdamp_c_btl c_btl_out 0 32
+Rload_c_btl c_btl_out 0 {R_BTL_LEG}
+
+Rsw_c_se in c_se_n1 {Rsw}
+L1_c_se c_se_n1 c_se_n2 {L1eff*kL} Rser={DCR1}
+C1_c_se c_se_n2 0 {(C1+C2)*kC}
+Rdamp_c_se c_se_n2 0 32
+Cdc_c_se c_se_n2 c_se_out {Cdc*kCdc} Rser=15m
+Rload_c_se c_se_out 0 {R_SE_LEG}
+
+.ac dec 200 10 10MEG
+
+.meas ac b_btl_1k find mag(V(b_btl_out)) at=1k
+.meas ac b_se_1k find mag(V(b_se_out)) at=1k
+.meas ac b_btl_max max mag(V(b_btl_out)) from=20 to=45k
+.meas ac b_btl_min min mag(V(b_btl_out)) from=20 to=45k
+.meas ac b_se_max max mag(V(b_se_out)) from=20 to=45k
+.meas ac b_se_min min mag(V(b_se_out)) from=20 to=45k
+.meas ac b_btl_1m5 find mag(V(b_btl_out)) at=1.536MEG
+.meas ac b_se_1m5 find mag(V(b_se_out)) at=1.536MEG
+.meas ac a_btl_1m5 find mag(V(a_btl_out)) at=1.536MEG
+
+.end

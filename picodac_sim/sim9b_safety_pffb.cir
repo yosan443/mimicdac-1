@@ -1,0 +1,189 @@
+* picoDAC v0.6 - Step 3b: Hardware Safety Verification with Active 2-Stage PFFB (Option A)
+* SCENARIO=1: RP2350 Power-Loss Cutoff | SCENARIO=2: Pop-Noise Mute (Pre-Charge + Unmute + Mute) | SCENARIO=3: Short-Circuit OCP Latch
+
+.param SCENARIO=1
+
+* --- Supplies ---
+V_batt vbatt 0 DC 6.0
+
+* MCU 3.3V drops to 0V at t=0.4ms in SCENARIO 1
+V_mcu v33_mcu 0 PWL(0 3.3 0.399m 3.3 0.405m 0 10m 0)
+
+* Enable signal:
+* SCENARIO 1: tracks V_mcu supervisor (<2.6V => 0V)
+* SCENARIO 2: 0..1.0ms pre-charge (SD_EN=0), 1.0ms..3.8ms play (PFFB settles 3.0V before hp_unm @ ~2ms!), 3.8ms..5.0ms mute
+* SCENARIO 3: 3.3V latched OFF when OCP trips on short at t=0.4ms!
+V_play_cmd cmd_play 0 PWL(0 0 0.999m 0 1.001m 3.3 3.799m 3.3 3.801m 0 10m 0)
+
+* Audio Input (1kHz sine for S1 & S3, 0V idle for S2 mute pop test)
+.param V_aud={if(SCENARIO==2, 0.0, 0.85)}
+Vin_p vin_p 0 SINE(1.65 {V_aud} 1000)
+
+* Biases
+V_bias1 vp1 0 DC 2.129
+V_bias2 vp2 0 DC 2.500
+
+* 1.152 MHz Triangle Carriers
+Vtri0 tri0 0 PULSE(1.0 4.0 0 434.027778n 434.027778n 1p 868.055556n)
+Vtri180 tri180 0 PULSE(1.0 4.0 434.027778n 434.027778n 434.027778n 1p 868.055556n)
+
+* ================== MODELS ==================
+.model NM_DMG VDMOS(Vto=0.90 Kp=6.5 Rd=0.10 Rs=0.08 Rg=2.0 Cgs=55p Cgdmax=25p Cgdmin=5p Cjo=45p m=0.4)
+.model PM_DMG VDMOS(pchan Vto=-0.95 Kp=3.8 Rd=0.18 Rs=0.15 Rg=2.5 Cgs=65p Cgdmax=30p Cgdmin=6p Cjo=55p m=0.4)
+.model NM_FS8205 VDMOS(Vto=0.90 Kp=25 Rd=0.012 Rs=0.010 Rg=1.5 Cgs=450p Cgdmax=180p Cgdmin=25p Cjo=250p)
+.model NM_2N7002 VDMOS(Vto=1.6 Kp=0.5 Rd=1.2 Rs=0.8 Rg=2 Cgs=25p Cgdmax=10p Cjo=20p)
+.model D_SBD D(Is=5u Rs=2.5 N=1.05 Cjo=5p)
+.model SW_EFUSE SW(Ron=0.035 Roff=1e7 Vt=1.5 Vh=-0.2)
+.model SW_MG SW(Ron=1k Roff=1k Vt=-1.1 Vh=-0.1)
+.model SW_PRE SW(Ron=2.2k Roff=1e8 Vt=-1.2 Vh=-0.1)
+.model SW_SH SW(Ron=0.01 Roff=1e9 Vt=1.5 Vh=-0.1)
+
+* ================== HARDWARE SUPERVISOR + OCP LATCH ==================
+* OCP Sense threshold = 0.15V across 0.22 Ohm => I_trip = 0.68A (50us startup POR blanking)
+B_ocp_trig ocp_trig 0 V={if(SCENARIO==3 & time>50u, 0.5*(1 + tanh((abs(V(vc1_p) - V(vfb_p)) - 0.15)/0.005)), 0)}
+* Analog SR Latch (C_lat holds state; initial 3.3V; pulled to 0V in <1us if ocp_trig > 0.5)
+C_lat n_lat 0 100p
+R_lat_leak n_lat 0 10Meg
+B_lat_rst n_lat 0 I={V(ocp_trig) * 50m * V(n_lat)}
+.ic V(n_lat)=3.3
+
+* Effective Hardware Enable SD_EN
+B_sden sd_en 0 V={if(SCENARIO==1, 3.3*0.5*(1+tanh((V(v33_mcu)-2.6)/0.05)), if(SCENARIO==2, V(cmd_play), 3.3*0.5*(1+tanh((V(n_lat)-1.65)/0.05))))}
+
+* 50us hold on PWM/OpAmp turn-off in S1/S2 so M_sh clamps and M_mutep opens BEFORE PWM stops (bypassed immediately in S3 OCP!)
+D_hold sd_en sd_hold D_SBD
+R_hold sd_en sd_hold 5k
+C_hold sd_hold 0 10n
+.ic V(sd_hold)={if(SCENARIO==2, 0.0, 3.3)}
+B_sdpwm sd_pwm 0 V={if(SCENARIO==3, V(sd_en), V(sd_hold))}
+
+* Hardware PVDD eFuse Cut-off when SD_EN=0 (TPS259521) via smooth SW
+S_efuse vbatt pvdd_sw sd_en 0 SW_EFUSE
+C_pvdd_bus pvdd_sw 0 22u
+V_pvdd_mon pvdd_sw pvdd 0
+
+* ================== 2-STAGE PFFB + 2-CELL POWER STAGE ==================
+.subckt OPAMP_BEH vp vm vout vcc v_en
+B_gm 0 v_int I={0.5*(1+tanh((V(v_en)-1.5)/0.05))*180u*tanh((V(vp)-V(vm))*15.36) + 0.5*(1-tanh((V(v_en)-1.5)/0.05))*(2.5 - V(v_int))/1k}
+B_clamp v_int 0 I={max(0, V(v_int)-5.95)*10m + min(0, V(v_int)-0.05)*10m}
+R_ol v_int 0 360Meg
+C_ol v_int 0 20p
+* When v_en < 1.5, op-amp shuts down / clamps smoothly to mid-bias 2.5V with zero integrator windup!
+B_out vout 0 V={2.5 + 0.5*(1+tanh((V(v_en)-1.5)/0.05))*(limit(V(v_int), 0.05, V(vcc)-0.05) - 2.5)}
+.ends OPAMP_BEH
+
+.subckt PWM_CELL verr tri v_en pvdd_r sw_out
+B_cmp n_cmp0 0 V={2.5*(1 + tanh((V(tri) - V(verr)) / 0.015))}
+R_cmp n_cmp0 n_pwm 100
+C_cmp n_pwm 0 80p
+B_p_cmd n_pcmd 0 V={3.3 - 0.5*(1+tanh((V(v_en)-1.5)/0.05))*0.66*V(n_pwm)}
+B_n_cmd n_ncmd 0 V={0.5*(1+tanh((V(v_en)-1.5)/0.05))*(3.3 - 0.66*V(n_pwm))}
+R_dtp n_pcmd n_dtp 240
+D_dtp n_pcmd n_dtp D_SBD
+C_dtp n_dtp 0 47p
+R_dtn n_ncmd n_dtn 240
+D_dtn n_dtn n_ncmd D_SBD
+C_dtn n_dtn 0 47p
+B_drvp drv_p0 0 V={max(V(pvdd_r), 3.0)*0.5*(1 + tanh((V(n_dtp) - 1.65)/0.10))}
+B_drvn drv_n0 0 V={max(V(pvdd_r), 3.0)*0.5*(1 + tanh((V(n_dtn) - 1.65)/0.10))}
+R_drvp drv_p0 gp 4.8
+R_drvn drv_n0 gn 4.8
+Mp sw_out gp pvdd_r pvdd_r PM_DMG
+Mn sw_out gn 0 0 NM_DMG
+.ends PWM_CELL
+
+R_in1 vin_p n_pre0 500
+L_pre1 n_pre0 n_pre1a 150u
+R_lpre1 n_pre1a n_pre1 3.0
+C_pre1 n_pre1 0 1.5n
+L_pre2 n_pre1 n_pre2a 150u
+R_lpre2 n_pre2a n_pre 3.0
+C_pre2 n_pre 0 1.0n
+R_in2 n_pre vsum1 494
+R_sh_in n_pre n_sh_in 3.0k
+C_sh_in n_sh_in 0 5.6n
+R_inl n_pre n_inl 200
+C_inl n_inl vsum1 5.1n
+
+Xop1 vp1 vsum1 vint1 pvdd sd_pwm OPAMP_BEH
+C_1a vsum1 n1a 6.8n
+R_1a n1a vint1 1.8k
+C_1p vsum1 vint1 68p
+
+R_2in1 vint1 ntrap 1.0k
+R_2in2 ntrap vsum2 1.0k
+L_tr ntrap ntrm 22u
+R_tr ntrm ntrc 8
+C_tr ntrc vp2 220p
+
+Xop2 vp2 vsum2 verr pvdd sd_pwm OPAMP_BEH
+C_2a vsum2 n2a 1.5n
+R_2a n2a verr 390
+C_2p vsum2 verr 120p
+
+Xcell0 verr tri0 sd_pwm pvdd sw0 PWM_CELL
+Xcell1 verr tri180 sd_pwm pvdd sw1 PWM_CELL
+
+L_0 sw0 vl0 8.2u
+R_l0 vl0 vc1_p 0.07
+L_1 sw1 vl1 8.2u
+R_l1 vl1 vc1_p 0.07
+C1 vc1_p 0 82n
+Rz vc1_p vz 5.6
+Cz vz 0 220n
+
+* Sense (inside loop) -> PFFB Feedback Tap -> Series B2B FS8205A Mute (just outside loop, bootstrapped gate)
+R_sense vc1_p vfb_p 0.22
+
+R_fb vfb_p vsum1 1.82k
+C_fb vfb_p nfbs 510p
+R_fbs nfbs vsum1 150
+
+M_mutep1 vm_mid vg_mutep vfb_p vfb_p NM_FS8205
+M_mutep2 vm_mid vg_mutep vm_outp vm_outp NM_FS8205
+* Sequence: M_mutep activates above hp_unm=1.2V (~0.5ms), AFTER PFFB settles 3.0V and BEFORE M_sh releases at hp_unm=2.4V (~1.6ms)!
+B_mg_drv vg_src 0 V={4.25*(1 + tanh((V(hp_unm)-1.2)/0.08))}
+B_nsd neg_sden_n 0 V={-V(hp_unm)}
+S_gbp vg_src vg_mutep neg_sden_n 0 SW_MG
+C_gbp vg_mutep vfb_p 10n
+
+* Post-Loop Damped EMI + SE Output Stage (with Pre-Charge + B2B Shunt Mute + Short-Circuit Switch)
+L_emi vm_outp vemi 0.68u
+R_emi vemi vout_p 0.04
+C_emi vout_p 0 10n
+R_emid vout_p v_emid 4.7
+C_emid v_emid 0 22n
+
+* B2B Pre-charge (R_pre = 2.2kOhm holding pre-charged C_dc/vout_p at 3.0V when hp_unm<1.2V in S2)
+V_pre3v v3v_pre 0 DC 3.0
+B_pre_ctl n_pre_ctl 0 V={if(SCENARIO==2, -V(hp_unm), -5.0)}
+S_pre v3v_pre vout_p n_pre_ctl 0 SW_PRE
+
+* C_DC = 2000uF to Headphone Tip (v_hp)
+C_dc vout_p v_hp 2000u
+
+* Hardware RC Unmute Delay (~1.6ms delay to 2.4V on rise, ~10us staggered fall so M_sh clamps at 2.4V BEFORE M_mutep opens at 1.2V!)
+R_unm sd_en hp_unm 12k
+D_unm_fast hp_unm n_unm_d D_SBD
+R_unm_disch n_unm_d sd_en 100
+C_unm hp_unm 0 100n
+.ic V(hp_unm)={if(SCENARIO==2, 0.0, 3.3)}
+
+* B2B FS8205A Shunt Mute at HP Tip (Ron~40mOhm total! 4.7k gate R eliminates Cgd needle while clamping in <3us!)
+B_sh_g vg_sh_src 0 V={0.75 - 4.25*tanh((min(V(hp_unm), V(sd_en))-2.4)/0.12)}
+R_g_sh vg_sh_src vg_sh 4.7k
+M_sh1 v_hp vg_sh vsh_mid vsh_mid NM_FS8205
+M_sh2 0 vg_sh vsh_mid vsh_mid NM_FS8205
+
+* 32 Ohm Load + Short-Circuit Fault Switch (shorts v_hp to GND at t=0.4ms in SCENARIO 3!)
+R_hp v_hp 0 32
+V_sh_trig n_shtrig 0 PULSE(0 {if(SCENARIO==3, 3.3, 0)} 0.40m 100n 100n 10m 20m)
+V_sh_sens n_sh_sens 0 0
+S_short v_hp n_sh_sens n_shtrig 0 SW_SH
+
+.ic V(v_hp)=0.0 V(vout_p)={if(SCENARIO==2, 2.995, 3.0)} V(vm_outp)={if(SCENARIO==2, 2.995, 3.0)} V(vfb_p)=3.0 V(vc1_p)=3.0 V(vsum1)=2.129 V(vint1)=2.5 V(vsum2)=2.5 V(verr)=2.5 V(pvdd_sw)=6.0 V(vg_mutep)={if(SCENARIO==2, 0.0, 8.5)} V(vg_sh)={if(SCENARIO==2, 5.0, -3.5)}
+
+.options plotwinsize=0 method=gear cshunt=1e-15 reltol=3e-3
+.tran 0 {if(SCENARIO==2, 5.0m, 1.0m)} 0 100n
+.save V(v_hp) V(vout_p) V(vfb_p) V(sd_en) V(hp_unm) V(v33_mcu) V(vg_mutep) V(pvdd) I(V_pvdd_mon) I(L_0) I(L_1) I(V_sh_sens)
+.end

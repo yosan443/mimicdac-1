@@ -1,0 +1,51 @@
+* picoDAC v0.6 - Step 3a: 1.152 MHz Pre-Driver Schmitt + Asymmetric RC/SBD + UCC27524 + DMG1016UDW Dead-Time Corners
+* Updated: R_dt = 330 Ohm (1%), C_dt = 47 pF (2% C0G) (~9ns turn-on delay), R_g = 4.7 Ohm (R_drv = 6.2 Ohm, ~1.5ns turn-off)
+
+.param T_sim=27
+.options temp={T_sim}
+.param K_VTH=1.0 K_CAP=1.0 K_RDT=1.0 K_CDT=1.0 K_SCH=1.0
+
+V_pvdd pvdd 0 DC 6.0
+V_pvdd_p pvdd pvdd_p 0
+V_gnd_n gnd_n 0 DC 0
+
+* 1.152 MHz 50% duty logic input from comparator/gating (0..3.3V, 3ns edges)
+Vin_pwm n_pwm 0 PULSE(0 3.3 100n 3n 3n 431n 868.055556n)
+
+.model D_SBD D(Is=5u Rs=2.5 N=1.05 Cjo=5p)
+.model NM_DMG VDMOS(Vto={0.90*K_VTH} Kp=6.5 Rd=0.10 Rs=0.08 Rg=2.0 Cgs={55p*K_CAP} Cgdmax={25p*K_CAP} Cgdmin={5p*K_CAP} Cjo={45p*K_CAP} m=0.4)
+.model PM_DMG VDMOS(pchan Vto={-0.95*K_VTH} Kp=3.8 Rd=0.18 Rs=0.15 Rg=2.5 Cgs={65p*K_CAP} Cgdmax={30p*K_CAP} Cgdmin={6p*K_CAP} Cjo={55p*K_CAP} m=0.4)
+
+* Asymmetric RC+SBD Dead-Time BEFORE Schmitt + UCC27524ADR (R_dt = 240 Ohm 1%, C_dt = 47 pF 2% C0G)
+* PMOS (active LOW): fast OFF (rising edge), delayed ON (falling edge)
+R_dtp n_pwm n_dtp {240*K_RDT}
+D_dtp n_pwm n_dtp D_SBD
+C_dtp n_dtp 0 {47p*K_CDT}
+
+* NMOS (active HIGH): fast OFF (falling edge), delayed ON (rising edge)
+R_dtn n_pwm n_dtn {240*K_RDT}
+D_dtn n_dtn n_pwm D_SBD
+C_dtn n_dtn 0 {47p*K_CDT}
+
+* SN74LVC14 Schmitt + UCC27524ADR (1.5 Ohm driver) + R_g = 3.3 Ohm => 4.8 Ohm total
+B_drvp drv_p0 0 V={6.0*0.5*(1 + tanh((V(n_dtp) - 1.65*K_SCH)/0.08))}
+B_drvn drv_n0 0 V={6.0*0.5*(1 + tanh((V(n_dtn) - 1.65*K_SCH)/0.08))}
+R_drvp drv_p0 gp 4.8
+R_drvn drv_n0 gn 4.8
+
+* Complementary DMG1016UDW (source == bulk!)
+Mp sw gp pvdd_p pvdd_p PM_DMG
+Mn sw gn gnd_n gnd_n NM_DMG
+
+* Realistic single-cell load: 8.2uH + DCR=0.07 + 68nF + 16 Ohm to 1.8V (~75mA realistic load current)
+L_cell sw v_mid 8.2u
+R_dcr v_mid v_out 0.07
+C_filt v_out 0 68n
+R_load v_out v_dc 16
+V_load_bias v_dc 0 DC 1.8
+
+.ic V(v_out)=3.0
+.options plotwinsize=0 method=gear cshunt=1e-14 reltol=3e-3
+.tran 0 4.0u 0 0.5n
+.save V(n_pwm) V(gp) V(gn) V(sw) I(V_pvdd_p) I(V_gnd_n) I(L_cell)
+.end

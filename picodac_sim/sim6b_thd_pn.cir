@@ -1,0 +1,80 @@
+* picoDAC v0.5 - Step 3b: THD Ablation for P+N Complementary Stage (v0.4 RC vs Crisp HW DT)
+* Isolates RC-ramp distortion vs P/N asymmetry at high precision (1.5ns maxstep, 0.5ms coherent window)
+
+.param Vpvdd=5.5
+.param fsw=384k
+.param fsig=4k
+.param m_mod=0.84
+.param en_neg=0
+.param use_rc=1
+.param Rload=32
+.param Cdc=2000u
+
+Vpvdd pvdd 0 {Vpvdd}
+
+.model NM_CJ3134 VDMOS(Vto=0.9 Kp=4.5 Rd=0.14 Rs=0.05 Cgs=65p Cgdmax=15p Cgdmin=4p Cjo=15p Is=1e-12)
+.model PM_CJ3139 VDMOS(pchan Vto=-0.9 Kp=2.8 Rd=0.22 Rs=0.08 Cgs=140p Cgdmax=30p Cgdmin=8p Cjo={15p} Is=1e-12)
+.model D_BAT54 D(Is=1e-7 Rs=1.0 N=1.05 Cjo=10p Vj=0.35 Bv=30)
+
+Bsigp sigp 0 V={0.5 + 0.5*m_mod*sin(2*pi*fsig*time)}
+Bsign sign 0 V={0.5 - 0.5*m_mod*sin(2*pi*fsig*time)}
+
+Btri0 tri0 0 V={abs(2*((time*fsw) - floor(time*fsw + 0.5)))}
+Btri1 tri1 0 V={abs(2*((time*fsw + 0.25) - floor(time*fsw + 0.25 + 0.5)))}
+Btri2 tri2 0 V={abs(2*((time*fsw + 0.50) - floor(time*fsw + 0.50 + 0.5)))}
+Btri3 tri3 0 V={abs(2*((time*fsw + 0.75) - floor(time*fsw + 0.75 + 0.5)))}
+
+.subckt HB_PN in_pwm tri pvdd_in sum_out en_leg params: rc_mode=1
+* When rc_mode=1: v0.4 SN74LVC8T245 (10R) + 220/680R + BAT54DW
+* When rc_mode=0: crisp 13.6ns HW dead-time (dv_dt = 13.6n*384k) with 15R drive
+.param dv_dt={if(rc_mode>0.5, 0.0, 13.6n*fsw)}
+Bgp_drv gp_src 0 V={if(V(en_leg)>0.5, V(pvdd_in)*(1 - 0.5*(1+tanh((V(in_pwm)-V(tri)-dv_dt)/0.0004))), V(pvdd_in))}
+Bgn_drv gn_src 0 V={if(V(en_leg)>0.5, V(pvdd_in)*(1 - 0.5*(1+tanh((V(in_pwm)-V(tri)+dv_dt)/0.0004))), 0)}
+
+Rgp gp_src gp {if(rc_mode>0.5, 230, 15)}
+Dp gp_src gp D_BAT54
+Rgn gn_src gn {if(rc_mode>0.5, 690, 15)}
+Dn gn gn_src D_BAT54
+Rpull_p pvdd_in gp 10k
+Rpull_n gn 0 10k
+
+Mp sw gp pvdd_in pvdd_in PM_CJ3139
+Mn sw gn 0 0 NM_CJ3134
+Lcell sw sum_out 33u Rser=0.24
+.ends HB_PN
+
+Venp enp 0 1
+Benn enn 0 V={en_neg}
+
+Xcell_p0 sigp tri0 pvdd sump enp HB_PN rc_mode={use_rc}
+Xcell_p1 sigp tri1 pvdd sump enp HB_PN rc_mode={use_rc}
+Xcell_p2 sigp tri2 pvdd sump enp HB_PN rc_mode={use_rc}
+Xcell_p3 sigp tri3 pvdd sump enp HB_PN rc_mode={use_rc}
+
+Xcell_n0 sign tri0 pvdd sumn enn HB_PN rc_mode={use_rc}
+Xcell_n1 sign tri1 pvdd sumn enn HB_PN rc_mode={use_rc}
+Xcell_n2 sign tri2 pvdd sumn enn HB_PN rc_mode={use_rc}
+Xcell_n3 sign tri3 pvdd sumn enn HB_PN rc_mode={use_rc}
+
+C1p sump 0 47n
+L2p sump lpf_p 15u Rser=0.10
+C2p lpf_p 0 6.8n
+Rzp lpf_p zp 22
+Czp zp 0 4.7n
+Rser_p lpf_p outp 0.30
+
+C1n sumn 0 47n
+L2n sumn lpf_n 15u Rser=0.10
+C2n lpf_n 0 6.8n
+Rzn lpf_n zn 22
+Czn zn 0 4.7n
+Rser_n lpf_n outn 0.30
+
+Rbtl outp outn {if(en_neg>0.5, Rload, 100MEG)}
+Cdc_se outp se_cap {Cdc} Rser=15m ic={Vpvdd/2}
+Rse se_cap 0 {if(en_neg<0.5, Rload, 100MEG)}
+
+.tran 0 0.75m 0.25m 1.5n uic
+.options plotwinsize=0 method=gear cshunt=1e-15 numdgt=12 reltol=1e-4
+
+.end

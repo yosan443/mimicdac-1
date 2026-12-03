@@ -1,0 +1,143 @@
+* picoDAC v0.4 - Step 2: Multi-Cell Switching Power Stage Transient Simulation
+* Models 1 full channel (L+ 4 cells, L- 4 cells) with realistic CJ3134K/CJ3139K VDMOS,
+* SN74LVC8T245 dual-channel driver (10 ohm output impedance, 2ns edges),
+* BAT54DW + Rg asymmetric break-before-make dead-time, 10k gate pull resistors,
+* and optimal 4th-order LPF-B (Lcell=33u, C1=47n, L2=15u, C2=6.8n, Rz=22, Cz=4.7n, Cdc=2000u).
+
+.param Vpvdd=5.5
+.param fsw=384k
+.param Tsw={1/fsw}
+.param fsig=4k
+.param m_mod=0.84
+.param en_neg=1
+.param en_odd=1
+.param Lc_cell=33u
+.param DCR_cell=0.24
+.param Rg_p=220
+.param Rg_n=680
+.param Rload=32
+.param Cdc=2000u
+
+* Supply rails
+Vpvdd pvdd 0 {Vpvdd}
+Vdrv drv_rail 0 {Vpvdd}
+Vcca vcca 0 3.3
+
+* Realistic MOSFET, Schottky diode, and Driver Switch models (CJ3134K / CJ3139K / BAT54DW / SN74LVC8T245)
+.model NM_CJ3134 VDMOS(Vto=0.9 Kp=4.5 Rd=0.14 Rs=0.05 Cgs=65p Cgdmax=15p Cgdmin=4p Cjo=15p Is=1e-12)
+.model PM_CJ3139 VDMOS(pchan Vto=-0.9 Kp=2.8 Rd=0.22 Rs=0.08 Cgs=140p Cgdmax=30p Cgdmin=8p Cjo=15p Is=1e-12)
+.model D_BAT54 D(Is=1e-7 Rs=1.0 N=1.05 Cjo=10p Vj=0.35 Bv=30)
+.model SW_DRV SW(Ron=10 Roff=100MEG Vt=0.5 Vh=-0.1)
+
+* Audio modulating signal (+ and - complementary)
+Bsigp sigp 0 V={0.5 + 0.5*m_mod*sin(2*pi*fsig*time)}
+Bsign sign 0 V={0.5 - 0.5*m_mod*sin(2*pi*fsig*time)}
+
+* 4-phase interleaved triangle carriers (0, 90, 180, 270 deg)
+* For n_cells=2 comparison, phases 0 and 180 are used
+Btri0 tri0 0 V={abs(2*((time*fsw) - floor(time*fsw + 0.5)))}
+Btri1 tri1 0 V={abs(2*((time*fsw + 0.25) - floor(time*fsw + 0.25 + 0.5)))}
+Btri2 tri2 0 V={abs(2*((time*fsw + 0.50) - floor(time*fsw + 0.50 + 0.5)))}
+Btri3 tri3 0 V={abs(2*((time*fsw + 0.75) - floor(time*fsw + 0.75 + 0.5)))}
+
+* Subcircuit: 1 Half-Bridge Cell with Dual-Channel SN74LVC8T245 (push-pull SW + Hi-Z) & Asymmetric Dead-Time
+.subckt HB_CELL in_pwm tri pvdd_in drv_in sum_out en_leg params: Rgp=220 Rgn=470 Lc=33u DCRc=0.24
+* Control signals for P-driver and N-driver high/low switches
+* When en_leg=1 and in_pwm > tri (HIGH): both drvp and drvn driven LOW (0V)
+* When en_leg=1 and in_pwm < tri (LOW): both drvp and drvn driven HIGH (drv_in)
+* When en_leg=0 (disabled): all switches OFF (Hi-Z), 10k pull resistors hold P-gate=pvdd_in, N-gate=0V
+Bctrl_hi chi 0 V={if((V(en_leg)>0.5) & (V(in_pwm)<=V(tri)), 1, 0)}
+Bctrl_lo clo 0 V={if((V(en_leg)>0.5) & (V(in_pwm)>V(tri)), 1, 0)}
+
+Sp_hi drv_in drvp chi 0 SW_DRV
+Sp_lo drvp 0 clo 0 SW_DRV
+Cdrv_p drvp 0 5p
+
+Sn_hi drv_in drvn chi 0 SW_DRV
+Sn_lo drvn 0 clo 0 SW_DRV
+Cdrv_n drvn 0 5p
+
+* Asymmetric Dead-time Network:
+* P-gate: turn-ON is falling (drvp->0), turn-OFF is rising (drvp->Vpvdd).
+* Fast turn-OFF via Schottky anode->drvp, cathode->gp. Slow turn-ON via Rgp!
+Rgp drvp gp {Rgp}
+Dp drvp gp D_BAT54
+Rpull_p pvdd_in gp 10k
+
+* N-gate: turn-ON is rising (drvn->Vpvdd), turn-OFF is falling (drvn->0).
+* Fast turn-OFF via Schottky anode->gn, cathode->drvn. Slow turn-ON via Rgn!
+Rgn drvn gn {Rgn}
+Dn gn drvn D_BAT54
+Rpull_n gn 0 10k
+
+* Complementary MOSFETs (with 0V sense sources for unambiguous shoot-through & gate-charge measurement)
+Vsense_p pvdd_in sp 0
+Mp sw gp sp sp PM_CJ3139
+Mn sw gn sn sn NM_CJ3134
+Vsense_n sn 0 0
+
+* Cell summing inductor
+Lcell sw sum_out {Lc} Rser={DCRc}
+.ends HB_CELL
+
+* Enable signals
+Venp enp 0 1
+Benn enn 0 V={en_neg}
+Beno_p enop 0 V={en_odd}
+Beno_n enon 0 V={en_neg*en_odd}
+
+* Positive Leg (4 cells: 0, 90, 180, 270 deg; when en_odd=0 -> 2 cells at 0 & 180 deg)
+Xcell_p0 sigp tri0 pvdd_p drv_p sump enp HB_CELL Rgp={Rg_p} Rgn={Rg_n} Lc={Lc_cell} DCRc={DCR_cell}
+Xcell_p1 sigp tri1 pvdd_p drv_p sump enop HB_CELL Rgp={Rg_p} Rgn={Rg_n} Lc={Lc_cell} DCRc={DCR_cell}
+Xcell_p2 sigp tri2 pvdd_p drv_p sump enp HB_CELL Rgp={Rg_p} Rgn={Rg_n} Lc={Lc_cell} DCRc={DCR_cell}
+Xcell_p3 sigp tri3 pvdd_p drv_p sump enop HB_CELL Rgp={Rg_p} Rgn={Rg_n} Lc={Lc_cell} DCRc={DCR_cell}
+Vpvdd_p pvdd pvdd_p 0
+Vdrv_p drv_rail drv_p 0
+
+* Negative Leg (4 cells, active in BTL [en_neg=1], Hi-Z OFF in SE [en_neg=0])
+Xcell_n0 sign tri0 pvdd_n drv_n sumn enn HB_CELL Rgp={Rg_p} Rgn={Rg_n} Lc={Lc_cell} DCRc={DCR_cell}
+Xcell_n1 sign tri1 pvdd_n drv_n sumn enon HB_CELL Rgp={Rg_p} Rgn={Rg_n} Lc={Lc_cell} DCRc={DCR_cell}
+Xcell_n2 sign tri2 pvdd_n drv_n sumn enn HB_CELL Rgp={Rg_p} Rgn={Rg_n} Lc={Lc_cell} DCRc={DCR_cell}
+Xcell_n3 sign tri3 pvdd_n drv_n sumn enon HB_CELL Rgp={Rg_p} Rgn={Rg_n} Lc={Lc_cell} DCRc={DCR_cell}
+Vpvdd_n pvdd pvdd_n 0
+Vdrv_n drv_rail drv_n 0
+
+* Positive Leg LPF-B + Output Mute/Sense Series Resistance (0.38 ohm)
+C1p sump 0 47n
+L2p sump lpf_p 15u Rser=0.10
+C2p lpf_p 0 6.8n
+Rzp lpf_p zp 22
+Czp zp 0 4.7n
+Rser_p lpf_p outp 0.38
+
+* Negative Leg LPF-B + Output Mute/Sense Series Resistance (0.38 ohm)
+C1n sumn 0 47n
+L2n sumn lpf_n 15u Rser=0.10
+C2n lpf_n 0 6.8n
+Rzn lpf_n zn 22
+Czn zn 0 4.7n
+Rser_n lpf_n outn 0.38
+
+* Load configuration:
+* When en_neg=1 (BTL mode): Rload between outp and outn (SE load disconnected via 100MEG)
+* When en_neg=0 (SE mode): Cdc + Rload from outp to GND (BTL load disconnected via 100MEG)
+Rbtl outp outn {if(en_neg>0.5, Rload, 100MEG)}
+Cdc_se outp se_cap {Cdc} Rser=15m ic={Vpvdd/2}
+Rse se_cap 0 {if(en_neg<0.5, Rload, 100MEG)}
+
+.tran 0 1.25m 0.25m 5n uic
+.options plotwinsize=0
+
+* Measurements over steady 1ms window (4 cycles of 4kHz)
+.meas tran Vbtl_rms RMS V(outp,outn)
+.meas tran Vse_rms RMS V(se_cap)
+.meas tran Ip_avg AVG I(Vpvdd_p)
+.meas tran In_avg AVG I(Vpvdd_n)
+.meas tran Idrv_p_avg AVG I(Vdrv_p)
+.meas tran Idrv_n_avg AVG I(Vdrv_n)
+.meas tran Pzob_p AVG (V(lpf_p,zp)**2)/22
+.meas tran Pzob_n AVG (V(lpf_n,zn)**2)/22
+.meas tran Prser_p AVG (I(Rser_p)**2)*0.38
+.meas tran Prser_n AVG (I(Rser_n)**2)*0.38
+
+.end

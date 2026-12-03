@@ -1,0 +1,105 @@
+* picoDAC v0.5 - Step 1: Rail Voltage Safety Margin & SE 80mW Headroom
+* Models 1-channel 8-cell (4+/4-) symmetric Dual N-ch (Si1912EDH-like) half-bridge
+* with crisp 13.6ns hardware dead-time, real bootstrap gate drive, and 4th-order LPF-B.
+* Sweeps Vpvdd (5.2, 5.3, 5.5, 6.0, 6.2, 6.5V) under Nominal & Worst-Case (-2% rail, hot +25% Rds/DCR).
+
+.param Vpvdd=6.0
+.param k_rail=1.0
+.param Vrail={Vpvdd*k_rail}
+.param fsw=384k
+.param fsig=4k
+.param m_mod=0.85
+.param en_neg=0
+.param td=13.6n
+.param Rcell_dcr=0.24
+.param Rl2_dcr=0.10
+.param Rser_out=0.30
+.param k_hot=1.0
+.param Rload=32
+.param Cdc=2000u
+
+Vpvdd pvdd 0 {Vrail}
+Vdrv drv_rail 0 {Vrail}
+
+* Symmetric Dual N-ch VDMOS (Si1912EDH-like: Ron~200m typ @ 5V, Ciss~52pF)
+.model NM_SI1912 VDMOS(Vto=0.85 Kp=6.0 Rd={0.10*k_hot} Rs={0.04*k_hot} Cgs=40p Cgdmax=10p Cgdmin=3p Cjo=12p Is=1e-12)
+.model D_BOOT D(Is=1e-7 Rs=1.0 N=1.05 Cjo=8p Vj=0.35 Bv=30)
+.model SW_DRV SW(Ron=15 Roff=10MEG Vt=0.5 Vh=-0.2)
+
+* Audio modulating signal (+ and - complementary)
+Bsigp sigp 0 V={0.5 + 0.5*m_mod*sin(2*pi*fsig*time)}
+Bsign sign 0 V={0.5 - 0.5*m_mod*sin(2*pi*fsig*time)}
+
+* 4-phase interleaved triangle carriers (0, 90, 180, 270 deg)
+Btri0 tri0 0 V={abs(2*((time*fsw) - floor(time*fsw + 0.5)))}
+Btri1 tri1 0 V={abs(2*((time*fsw + 0.25) - floor(time*fsw + 0.25 + 0.5)))}
+Btri2 tri2 0 V={abs(2*((time*fsw + 0.50) - floor(time*fsw + 0.50 + 0.5)))}
+Btri3 tri3 0 V={abs(2*((time*fsw + 0.75) - floor(time*fsw + 0.75 + 0.5)))}
+
+* Subcircuit: Symmetric Dual N-ch Half-Bridge Cell with Bootstrap & Crisp Hardware Dead-Time
+.subckt HB_DUALN in_pwm tri pvdd_in drv_in sum_out en_leg params: td_ns=13.6n Lc=33u DCRc=0.24
+* Analytical exact dead-time via triangle-slope offset dv = td_ns * fsw (smooth tanh 0.5ns edges!)
+* Slope of tri is +/-2*fsw, so crossing -dv to +dv takes exactly 2*dv/(2*fsw) = td_ns
+.param dv_dt={td_ns*fsw}
+Bhi_cmd hi_cmd 0 V={if(V(en_leg)>0.5, 0.5*(1+tanh((V(in_pwm)-V(tri)-dv_dt)/0.0004)), 0)}
+Blo_cmd lo_cmd 0 V={if(V(en_leg)>0.5, 0.5*(1+tanh((V(tri)-V(in_pwm)-dv_dt)/0.0004)), 0)}
+
+* Floating high-side bootstrapped gate driver (Vgate = V(drv_in) - 0.3V) + Low-side driver (Vgate = V(drv_in))
+Bdrv_hi gh_src sw V={V(hi_cmd)*(V(drv_in)-0.3)}
+Rgh gh_src gh 15
+Rpull_hi gh sw 100k
+
+Bdrv_lo gl_src 0 V={V(lo_cmd)*V(drv_in)}
+Rgl gl_src gl 15
+Rpull_lo gl 0 100k
+
+* Mirror gate charging current onto drv_in rail
+Gdrv drv_in 0 VALUE={max(I(Rgh),0)+max(I(Rgl),0)}
+
+* Symmetric Dual N-ch MOSFETs
+Mh pvdd_in gh sw sw NM_SI1912
+Ml sw gl 0 0 NM_SI1912
+
+Lcell sw sum_out {Lc} Rser={DCRc}
+.ends HB_DUALN
+
+Venp enp 0 1
+Benn enn 0 V={en_neg}
+
+Xcell_p0 sigp tri0 pvdd_p drv_p sump enp HB_DUALN td_ns={td} Lc=33u DCRc={Rcell_dcr*k_hot}
+Xcell_p1 sigp tri1 pvdd_p drv_p sump enp HB_DUALN td_ns={td} Lc=33u DCRc={Rcell_dcr*k_hot}
+Xcell_p2 sigp tri2 pvdd_p drv_p sump enp HB_DUALN td_ns={td} Lc=33u DCRc={Rcell_dcr*k_hot}
+Xcell_p3 sigp tri3 pvdd_p drv_p sump enp HB_DUALN td_ns={td} Lc=33u DCRc={Rcell_dcr*k_hot}
+Vpvdd_p pvdd pvdd_p 0
+Vdrv_p drv_rail drv_p 0
+
+Xcell_n0 sign tri0 pvdd_n drv_n sumn enn HB_DUALN td_ns={td} Lc=33u DCRc={Rcell_dcr*k_hot}
+Xcell_n1 sign tri1 pvdd_n drv_n sumn enn HB_DUALN td_ns={td} Lc=33u DCRc={Rcell_dcr*k_hot}
+Xcell_n2 sign tri2 pvdd_n drv_n sumn enn HB_DUALN td_ns={td} Lc=33u DCRc={Rcell_dcr*k_hot}
+Xcell_n3 sign tri3 pvdd_n drv_n sumn enn HB_DUALN td_ns={td} Lc=33u DCRc={Rcell_dcr*k_hot}
+Vpvdd_n pvdd pvdd_n 0
+Vdrv_n drv_rail drv_n 0
+
+* 4th-order LPF-B + Output Mute/Sense Resistance
+C1p sump 0 47n
+L2p sump lpf_p 15u Rser={Rl2_dcr*k_hot}
+C2p lpf_p 0 6.8n
+Rzp lpf_p zp 22
+Czp zp 0 4.7n
+Rser_p lpf_p outp {Rser_out*k_hot}
+
+C1n sumn 0 47n
+L2n sumn lpf_n 15u Rser={Rl2_dcr*k_hot}
+C2n lpf_n 0 6.8n
+Rzn lpf_n zn 22
+Czn zn 0 4.7n
+Rser_n lpf_n outn {Rser_out*k_hot}
+
+Rbtl outp outn {if(en_neg>0.5, Rload, 100MEG)}
+Cdc_se outp se_cap {Cdc} Rser=15m ic={Vrail/2}
+Rse se_cap 0 {if(en_neg<0.5, Rload, 100MEG)}
+
+.tran 0 0.75m 0.25m 5n uic
+.options plotwinsize=0 method=gear cshunt=1e-15
+
+.end

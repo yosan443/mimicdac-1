@@ -1,0 +1,15 @@
+# SPICE simulation outputs & caches
+.ltspice-mcp/
+*.raw
+*.op.raw
+*.log
+
+# External tool clone (separate repo & venv)
+eda-agent/
+
+# Temporary & generated plot/test artifacts
+picodac_sim/_tmp_*
+picodac_sim/exp_*.html
+picodac_sim/exp_*.png
+picodac_sim/plots/
+test/
